@@ -27,14 +27,16 @@ def run_pipeline() -> dict:
     newly_added = insert_jobs(jobs)
     print(f"      Inserted {newly_added} new jobs (duplicates ignored).")
 
-    print("[3/3] Computing semantic embeddings & similarity scores...")
-    scored_count = run_semantic_matching()
-    print(f"      Scored {scored_count} jobs against candidate profile.")
+    print("[3/3] Computing embeddings & compatibility scores...")
+    stats = {}
+    scored_count = run_semantic_matching(stats)
+    print(f"      Scored {scored_count} pending jobs against candidate profile.")
 
     return {
         "candidates_found": len(jobs),
         "newly_inserted": newly_added,
-        "newly_scored": scored_count,
+        **stats,
+        "pending_scored": scored_count,
     }
 
 

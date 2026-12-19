@@ -1,3 +1,10 @@
+import json
+import logging
+import os
+from pathlib import Path
+import tempfile
+import sources
+
 import html
 import random
 import re
@@ -193,6 +200,94 @@ def _collect_jobspy_rows(df, default_location: str, default_site: str, keywords:
     return collected
 
 
+LINKEDIN_STATE = Path(__file__).with_name(".linkedin-cache.json")
+
+
+class LinkedInErrors(logging.Handler):
+    def __init__(self):
+        super().__init__(logging.ERROR)
+        self.failed = self.blocked = False
+
+    def emit(self, record):
+        self.failed = True
+        self.blocked |= "429" in record.getMessage()
+
+
+def fetch_linkedin(keywords):
+    if os.getenv("LINKEDIN_DIRECT", "1").lower() in ("0", "false", "off"):
+        return []
+    try:
+        state = json.loads(LINKEDIN_STATE.read_text(encoding="utf8"))
+        if float(state["until"]) > time.time():
+            if state["blocked"]:
+                print("      [LinkedIn] HTTP 429 cooldown until", time.ctime(state["until"]))
+                return []
+            if state.get("country") == "RO" and state["keywords"] == keywords:
+                print("      [LinkedIn] Using cached results")
+                return state["jobs"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+
+    errors = LinkedInErrors()
+    logger = logging.getLogger("jobspy.linkedin")
+    logger.addHandler(errors)
+    jobs = []
+    try:
+        df = scrape_jobs(site_name=["linkedin"], search_term="Software Intern OR Junior Developer",
+                         location="Romania", results_wanted=25, hours_old=336,
+                         linkedin_fetch_description=False)
+        jobs = _collect_jobspy_rows(df, "Romania", "LinkedIn", keywords)
+    except Exception as exc:
+        errors.failed = True
+        errors.blocked |= "429" in str(exc) or getattr(getattr(exc, "response", None), "status_code", None) == 429
+        print("      [LinkedIn]", exc)
+    finally:
+        logger.removeHandler(errors)
+    if errors.failed and not errors.blocked:
+        print("      [LinkedIn] Search failed, skipping cache")
+        return jobs
+    if errors.blocked:
+        print("      [LinkedIn] HTTP 429, pausing direct searches for 24 hours")
+    state = dict(until=time.time() + (86400 if errors.blocked else 21600),
+                 country="RO", blocked=errors.blocked, keywords=keywords, jobs=jobs)
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=LINKEDIN_STATE.parent, suffix=".tmp",
+                                         delete=False, encoding="utf8") as out:
+            json.dump(state, out)
+        os.replace(out.name, LINKEDIN_STATE)
+    except OSError as exc:
+        print("      [LinkedIn] Cannot save cooldown/cache:", exc)
+    return jobs
+
+
+def fetch_extra_jobs(keywords):
+    jobs = []
+    with httpx.Client(timeout=12) as client:
+        for provider in (sources.smartrecruiters, sources.garmin, sources.amazon, sources.ashby, sources.workday):
+            try:
+                for job in provider(client):
+                    title, desc, loc = job["title"], job["raw_description"], job["location"]
+                    if not is_valid_candidate_title(title) or HIGH_EXPERIENCE_REGEX.search(desc):
+                        continue
+                    if loc and not is_europe_or_romania_location(loc):
+                        continue
+                    if job["source"] == "SmartRecruiters":
+                        try:
+                            desc = clean_html(sources.smart_details(client, job)) or desc
+                        except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+                            print(f"      [{job['company']}] Details unavailable: {exc}")
+                    elif job["source"] == "Amazon Jobs":
+                        desc = clean_html(desc)
+                    if HIGH_EXPERIENCE_REGEX.search(desc):
+                        continue
+                    job["raw_description"] = desc
+                    if matches_tech_keywords(title, desc, keywords + ["software", "developer", "engineer", "intern", "student"]):
+                        jobs.append(job)
+            except Exception as exc:
+                print(f"      [{provider.__name__}] {type(exc).__name__}")
+    return jobs
+
+
 def fetch_indeed_and_linkedin(keywords: list[str]) -> list[dict]:
     """Fetches entry-level & intern jobs from Indeed (Romania) + 1 light LinkedIn query."""
     collected = []
@@ -219,21 +314,7 @@ def fetch_indeed_and_linkedin(keywords: list[str]) -> list[dict]:
         if idx < len(indeed_configs) - 1:
             time.sleep(random.uniform(3.0, 5.0))
 
-    # 2. LinkedIn: single short query after a long pause to minimize 429 risk
-    time.sleep(random.uniform(12.0, 18.0))
-    try:
-        df_li = scrape_jobs(
-            site_name=["linkedin"],
-            search_term="Software Intern OR Junior Developer",
-            location="Cluj-Napoca, Romania",
-            results_wanted=10,
-            hours_old=336,
-            linkedin_fetch_description=False,
-        )
-        collected.extend(_collect_jobspy_rows(df_li, "Cluj-Napoca, Romania", "LinkedIn", keywords))
-    except Exception as e:
-        print(f"      [Warning - LinkedIn]: {e}")
-
+    collected.extend(fetch_linkedin(keywords))
     return collected
 
 
@@ -340,7 +421,7 @@ def fetch_lever_jobs(keywords: list[str]) -> list[dict]:
 
 
 def fetch_peviitor_ro_jobs(keywords: list[str]) -> list[dict]:
-    """Fetches local Romanian tech jobs (Cluj-Napoca & Remote) via PeViitor API."""
+    """Fetches local Romanian tech jobs (Romania) via PeViitor API."""
     collected = []
     search_terms = ["intern", "internship", "junior", "student", "trainee", "stagiar",
                     "junior python", "junior angular", "junior .net", "junior c++"]
@@ -369,8 +450,7 @@ def fetch_peviitor_ro_jobs(keywords: list[str]) -> list[dict]:
                         continue
 
                     loc_combined = f"{city_str} ({remote_str})".strip(" ()")
-                    if "cluj" not in loc_combined.lower() and "remote" not in loc_combined.lower():
-                        continue
+                    loc_combined = f"{loc_combined}, Romania" if loc_combined else "Romania"
 
                     raw_desc = f"Role: {title} at {company}. Location: {loc_combined}."
                     if matches_tech_keywords(title, raw_desc, keywords + ["software", "developer", "engineer"]):
@@ -439,4 +519,9 @@ def fetch_all_jobs(keywords: list[str]) -> list[dict]:
     all_jobs.extend(fetch_peviitor_ro_jobs(keywords))
     print("      -> Scraping Remotive...")
     all_jobs.extend(fetch_remotive_jobs(keywords))
-    return all_jobs
+    print("      -> Checking company boards across Romania and Ashby...")
+    all_jobs.extend(fetch_extra_jobs(keywords))
+    unique = {}
+    for job in all_jobs:
+        unique.setdefault(job['url'], job)
+    return list(unique.values())

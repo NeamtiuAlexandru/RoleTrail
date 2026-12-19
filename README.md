@@ -1,174 +1,128 @@
-# Job Searcher AI
+﻿# Job Searcher AI
 
-Automated entry-level and internship tech job discovery pipeline with semantic ranking (`pgvector` + `all-MiniLM-L6-v2`) and agentic integration via `FastMCP`.
+Find entry-level software roles across Romania and remote opportunities in Europe.
+Run a scan from Python or connect Antigravity through FastMCP to get a ranked
+digest and mark jobs as reported. Copy the fictional template to the ignored
+`profile.md` and customize it locally. Location weights are set in `ranking.py`.
 
-Instead of manually browsing multiple job boards and filtering out senior roles, **Job Searcher AI** scrapes curated sources, filters listings with strict regex and location rules, deduplicates postings in PostgreSQL, ranks them by cosine similarity against your candidate profile (`profile.md`), and exposes MCP tools so an AI assistant can run scans and generate non-repeating job digests.
+## Quick start on Windows
 
----
+Use Python 3.11+, Docker Desktop and PowerShell from the repository root.
+For a new local database, replace `CHANGE_ME` with a local password and
+use the same password in the connection string in `.env`.
 
-## Architecture & Data Flow
-
-```text
-+-------------------------------------------------------------------+
-|  1. Multi-Source Scraping (scraper.py)                            |
-|     Indeed & LinkedIn (JobSpy) | Greenhouse | Lever | PeViitor    |
-|     Remotive                                                      |
-+---------------------------------+---------------------------------+
-                                  |
-                                  v
-+-------------------------------------------------------------------+
-|  2. Regex & Rule-Based Filtering (scraper.py)                     |
-|     - Strip HTML & exclude Senior/Mid/Lead/Non-tech roles         |
-|     - Require entry-level/intern + technical title signals        |
-|     - Reject 3+ years experience & non-target regions             |
-+---------------------------------+---------------------------------+
-                                  |
-                                  v
-+-------------------------------------------------------------------+
-|  3. SHA-256 Deduplication & Persistence (db.py)                   |
-|     - Hash: SHA-256(title | company | url) -> external_hash       |
-|     - PostgreSQL INSERT ... ON CONFLICT (external_hash) DO NOTHING|
-+---------------------------------+---------------------------------+
-                                  |
-                                  v
-+-------------------------------------------------------------------+
-|  4. Semantic Ranking (matcher.py + pgvector)                      |
-|     - Encode profile.md & unembedded jobs with all-MiniLM-L6-v2   |
-|     - Compute cosine similarity & store 384-dim vectors           |
-|     - Flag jobs with similarity_score >= 0.35 as relevant         |
-+---------------------------------+---------------------------------+
-                                  |
-                                  v
-+-------------------------------------------------------------------+
-|  5. Agentic Reporting via FastMCP (mcp_server.py)                 |
-|     - scan_and_rank_new_jobs | fetch_unreported_jobs              |
-|     - mark_as_reported (prevents duplicate digests)               |
-+-------------------------------------------------------------------+
-```
-
-### Pipeline Stages
-
-1. **Multi-Source Scraping (`scraper.py`)**: Collects job listings from Indeed & LinkedIn (via `python-jobspy`), public Greenhouse and Lever ATS boards, PeViitor.ro, and the Remotive API.
-2. **Regex & Rule-Based Filtering (`scraper.py`)**: Cleans HTML descriptions, blocks senior/mid/lead/management and non-tech titles, enforces entry-level/internship + tech signals, filters out postings asking for 3+ years of experience, and keeps roles accessible in Romania, Europe, or Remote.
-3. **SHA-256 Deduplication (`db.py`)**: Computes a deterministic `SHA-256` hash over normalized `title|company|url` (`external_hash`) and persists new records in PostgreSQL using `ON CONFLICT (external_hash) DO NOTHING`.
-4. **Semantic Ranking (`matcher.py` + PostgreSQL `pgvector`)**: Encodes `profile.md` and unembedded job descriptions into 384-dimensional normalized vectors using `sentence-transformers` (`all-MiniLM-L6-v2`), computes cosine similarity, stores the embeddings in `pgvector`, and marks jobs with `similarity_score >= 0.35` as `is_relevant = TRUE`.
-5. **Agentic Reporting (`mcp_server.py`)**: Exposes a `FastMCP` server (`JobSearcherAI`) so MCP-compatible AI clients can trigger scans, inspect top unreported matches, and mark jobs as reported.
-
----
-
-## Project Structure
-
-```text
-job-searcher-ai/
-├── run_pipeline.py    # End-to-end CLI entrypoint (scrape -> store -> rank)
-├── scraper.py         # Multi-source scrapers and regex/location filters
-├── matcher.py         # all-MiniLM-L6-v2 embeddings & cosine similarity scoring
-├── db.py              # PostgreSQL + pgvector persistence and query helpers
-├── mcp_server.py      # FastMCP server exposing agentic job discovery tools
-├── schema.sql         # PostgreSQL + pgvector table & index definitions
-├── profile.md         # Candidate profile used as the semantic matching anchor
-├── requirements.txt   # Python dependencies
-└── .env.example       # Environment variable template
-```
-
----
-
-## Tech Stack
-
-- **Language:** Python 3.10+
-- **Database & Vector Store:** PostgreSQL 16 + `pgvector` (Docker)
-- **Embeddings & NLP:** `sentence-transformers` (`all-MiniLM-L6-v2`), `numpy`
-- **Agentic Integration:** `FastMCP` (Model Context Protocol)
-- **Scraping & HTTP:** `python-jobspy`, `httpx`, `BeautifulSoup4`
-- **Database Driver & Config:** `psycopg[binary]` (v3), `pgvector`, `python-dotenv`
-
----
-
-## Getting Started
-
-### 1. Start PostgreSQL with `pgvector` (Docker)
-
-Run a PostgreSQL container with the `pgvector` extension preinstalled:
-
-```bash
-docker run -d \
-  --name job-searcher-db \
-  -e POSTGRES_USER=postgres \
-  -e POSTGRES_PASSWORD=postgres \
-  -e POSTGRES_DB=job_searcher \
-  -p 5432:5432 \
-  pgvector/pgvector:pg16
-```
-
-Apply the database schema (`schema.sql`):
-
-**macOS / Linux:**
-```bash
-docker exec -i job-searcher-db psql -U postgres -d job_searcher < schema.sql
-```
-
-**Windows (PowerShell):**
 ```powershell
-Get-Content schema.sql | docker exec -i job-searcher-db psql -U postgres -d job_searcher
+docker run -d --name job-searcher-db -e POSTGRES_PASSWORD=CHANGE_ME -e POSTGRES_DB=job_searcher -p 127.0.0.1:5432:5432 -v job-searcher-data:/var/lib/postgresql/data pgvector/pgvector:pg16
+docker exec job-searcher-db pg_isready -U postgres -d job_searcher
 ```
 
-### 2. Set Up Virtual Environment & Configuration
+Once PostgreSQL accepts connections, initialize the schema and install the dependencies.
 
-Create and activate a virtual environment, then install dependencies:
-
-**Windows (PowerShell):**
 ```powershell
+Get-Content -Raw schema.sql | docker exec -i job-searcher-db psql -v ON_ERROR_STOP=1 -U postgres -d job_searcher
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-Copy-Item .env.example .env
-Copy-Item profile.example.md profile.md
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+if (!(Test-Path profile.md)) { Copy-Item profile.example.md profile.md }
 ```
 
-**macOS / Linux:**
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-cp profile.example.md profile.md
+Set `DATABASE_URL` to match the host port, user, password and database.
+If you already have the database, reuse it and its existing port (for example
+5433). Cross-platform deduplication requires no schema migration.
+Keep credentials in the ignored `.env` file.
+
+```powershell
+.\.venv\Scripts\python.exe run_pipeline.py
 ```
 
-Edit `.env` if your PostgreSQL host, port, or credentials differ from the default Docker settings, and tailor `profile.md` to match your own skills, target roles, and preferred locations.
+The first run downloads the sentence-transformers model. The CLI saves jobs
+and scores in PostgreSQL. Use the MCP tools below to retrieve a digest.
 
-### 3. Run the Pipeline Manually
+## Where jobs come from
 
-Execute the full scraping, deduplication, and semantic ranking workflow:
+| Source | Coverage |
+| --- | --- |
+| SmartRecruiters | Bosch Group, Endava, Continental, Accesa, Eurofins, Coface, Deloitte Romania, Ubisoft, Aumovio, Evolution |
+| Company feeds | Amazon Jobs Romania, Garmin Cluj via Workable, Linear via Ashby |
+| Job boards | Indeed and LinkedIn via JobSpy, PeViitor, Remotive |
+| Other recruiting platforms | Greenhouse and Lever boards configured in scraper.py, optional Workday board |
 
-```bash
-python run_pipeline.py
-```
+Availability and formats vary by employer. A successful response may have
+zero qualifying jobs. SmartRecruiters descriptions are fetched after title
+filtering. For optional Workday support, set `WORKDAY_BOARD` to a public
+board such as `https://tenant.wd5.myworkdayjobs.com/Careers`. The connector
+requests the first 20 results for Romania. Leave it empty to disable it.
 
-The first run will download the `all-MiniLM-L6-v2` model from Hugging Face and compute embeddings for all newly discovered jobs.
+## How duplicates are handled
 
-### 4. MCP Server Configuration (`mcp_config.json`)
+1. A unique URL and a SHA-256 hash of title, company and URL protect against
+   exact repeats. Within a scan, distinct URLs with longer descriptions are
+   considered first.
+2. Across platforms, compare normalized company, title and location within
+   45 days of first discovery. For example, “Jr. C++ Developer” at Bosch in
+   Cluj and “Junior C++ Developer” at Bosch Group in Cluj-Napoca match even
+   with different links. C# and C++ stay distinct.
+3. Keep the existing record on subsequent scans. When reading older data,
+   suppress copies of previously reported jobs and select the highest
+   scoring remaining copy before applying the digest limit. Existing rows
+   are preserved.
 
-To integrate **Job Searcher AI** with an MCP-compatible AI client, add the server to your `mcp_config.json` using the Python executable inside your `.venv`:
+This heuristic can miss rewritten titles and can merge distinct openings with
+identical details across platforms. Missing locations and unknown companies
+skip cross-platform matching. Distinct URLs from the same platform are kept.
+
+## Ranking and caching
+
+| Component | Weight |
+| --- | ---: |
+| Technology overlap with profile.md | 35% |
+| Experience and student fit | 25% |
+| Semantic similarity using all-MiniLM-L6-v2 | 20% |
+| Location preference | 10% |
+| Freshness since first discovery, halving every 14 days | 10% |
+
+Roles without software signals or matching skills receive a 0.45 multiplier.
+The score is a ranking heuristic. Short descriptions can reduce accuracy.
+Unreported jobs are rescored each scan using stored 384-dimensional pgvector
+embeddings. Only new descriptions need encoding.
+
+LinkedIn reuses filtered results for six hours for the same keywords.
+HTTP 429 pauses direct LinkedIn searches for 24 hours across restarts.
+The local state lives in `.linkedin-cache.json`. Set `LINKEDIN_DIRECT=0`
+to skip LinkedIn. Other sources continue independently.
+
+## Antigravity and MCP
+
+Replace both paths with absolute paths on your computer in the MCP configuration.
+Restart the server after changing code or environment variables.
 
 ```json
 {
   "mcpServers": {
-    "job-searcher-ai": {
-      "command": "/path/to/job-searcher-ai/.venv/bin/python",
-      "args": [
-        "/path/to/job-searcher-ai/mcp_server.py"
-      ]
+    "job-searcher": {
+      "command": "C:/path/to/job-searcher-ai/.venv/Scripts/python.exe",
+      "args": ["C:/path/to/job-searcher-ai/mcp_server.py"]
     }
   }
 }
 ```
 
-> **Windows note:** Point `command` to your virtual environment Python path (e.g. `C:/path/to/job-searcher-ai/.venv/Scripts/python.exe`) and `args` to `C:/path/to/job-searcher-ai/mcp_server.py`.
+| Tool | Purpose |
+| --- | --- |
+| scan_and_rank_new_jobs | Scan, rank and return unreported jobs |
+| fetch_unreported_jobs | Read the last saved scores without scraping |
+| mark_as_reported | Mark only the IDs actually shown to the user |
 
-#### Available MCP Tools
+The first two tools default to 15 jobs and a minimum score of 0.35.
+For a shorter daily digest, try `limit=10` and `min_score=0.60`.
+Configure scheduling in your agent. A local scan requires the computer,
+MCP server and PostgreSQL to be available.
 
-| Tool | Parameters | Description |
-| :--- | :--- | :--- |
-| `scan_and_rank_new_jobs` | `limit: int = 15`, `min_score: float = 0.35` | Runs the full scraping + `pgvector` semantic matching pipeline and returns pipeline stats along with the top unreported matching jobs. |
-| `fetch_unreported_jobs` | `limit: int = 15`, `min_score: float = 0.35` | Queries the highest-scoring unreported jobs already stored in PostgreSQL without re-running the web scrapers. |
-| `mark_as_reported` | `job_ids: list[int]` | Marks the specified job IDs as `reported = TRUE` in PostgreSQL so they are excluded from future reports. |
+## Offline tests
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover
+```
+
+Tests cover deduplication, scoring, LinkedIn caching and cooldown, and a
+simulated Workday response. They do not require a live job board.

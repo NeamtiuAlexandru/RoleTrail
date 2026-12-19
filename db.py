@@ -1,5 +1,6 @@
 from pathlib import Path
 import hashlib
+from dedup import SeenJobs, unique_report, WINDOW
 import os
 import psycopg
 from psycopg.rows import dict_row
@@ -33,13 +34,26 @@ def insert_jobs(jobs: list[dict]) -> int:
     query = """
         INSERT INTO jobs (external_hash, title, company, location, url, source, raw_description)
         VALUES (%s, %s, %s, %s, %s, %s, %s)
-        ON CONFLICT (external_hash) DO NOTHING;
+        ON CONFLICT DO NOTHING;
     """
     inserted_count = 0
 
     with get_connection() as conn:
         with conn.cursor() as cur:
-            for job in jobs:
+            # Serialize the read/check/insert sequence across simultaneous scans.
+            cur.execute("SELECT pg_advisory_xact_lock(402185601)")
+            cur.execute("SELECT now() AS stamp")
+            stamp = cur.fetchone()["stamp"]
+            cur.execute("""
+                SELECT company, title, location, source, created_at FROM jobs
+                WHERE created_at >= %s ORDER BY created_at DESC
+            """, (stamp - WINDOW,))
+            seen = SeenJobs()
+            for existing in cur:
+                seen.duplicate(existing, remember=True)
+            for job in sorted(jobs, key=lambda row: len(row["raw_description"]), reverse=True):
+                if seen.duplicate(dict(job, created_at=stamp)):
+                    continue
                 job_hash = compute_job_hash(job["title"], job["company"], job["url"])
                 cur.execute(
                     query,
@@ -53,18 +67,21 @@ def insert_jobs(jobs: list[dict]) -> int:
                         job["raw_description"],
                     ),
                 )
-                inserted_count += cur.rowcount
+                if cur.rowcount:
+                    seen.duplicate(dict(job, created_at=stamp), remember=True)
+                    inserted_count += 1
         conn.commit()
 
     return inserted_count
 
 
-def get_unembedded_jobs() -> list[dict]:
-    """Fetches all jobs that do not have a vector embedding yet."""
+def get_jobs_to_rank() -> list[dict]:
+    """Refresh pending scores while reusing existing vectors."""
     query = """
-        SELECT id, title, company, location, raw_description
+        SELECT id, title, company, location, raw_description, embedding::real[] AS embedding,
+               COALESCE(EXTRACT(EPOCH FROM (now() - created_at)) / 86400, 0)::float8 AS age_days
         FROM jobs
-        WHERE embedding IS NULL;
+        WHERE reported = FALSE;
     """
     with get_connection() as conn:
         with conn.cursor() as cur:
@@ -73,13 +90,13 @@ def get_unembedded_jobs() -> list[dict]:
 
 
 def update_job_embeddings(updates: list[tuple]) -> None:
-    """Batch updates embeddings and cosine similarity scores for jobs."""
+    """Batch updates embeddings and compatibility scores for jobs."""
     if not updates:
         return
 
     query = """
         UPDATE jobs
-        SET embedding = %s,
+        SET embedding = COALESCE(embedding, %s::vector),
             similarity_score = %s,
             is_relevant = (%s >= 0.35)
         WHERE id = %s;
@@ -94,18 +111,15 @@ def update_job_embeddings(updates: list[tuple]) -> None:
 def get_top_unreported_jobs(limit: int = 15, min_score: float = 0.35) -> list[dict]:
     """Fetch the highest-scoring relevant jobs that have not been reported."""
     query = """
-        SELECT id, title, company, location, url, source, similarity_score
+        SELECT id, title, company, location, url, source, similarity_score, created_at, reported
         FROM jobs
-        WHERE is_relevant = TRUE
-          AND similarity_score >= %s
-          AND reported = FALSE
-        ORDER BY similarity_score DESC
-        LIMIT %s;
+        WHERE reported OR (is_relevant AND similarity_score >= %s)
+        ORDER BY reported DESC, similarity_score DESC, created_at DESC, id DESC;
     """
     with get_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(query, (min_score, limit))
-            return cur.fetchall()
+            cur.execute(query, (min_score,))
+            return unique_report(cur, limit)
 
 
 def mark_jobs_reported(job_ids: list[int]) -> int:
