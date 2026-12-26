@@ -1,14 +1,16 @@
 from pathlib import Path
 import numpy as np
-from sentence_transformers import SentenceTransformer
+from embeddings import MODEL_NAME, model as embedding_model
 from ranking import compatibility, skills
 from db import get_jobs_to_rank, update_job_embeddings
 
-MODEL_NAME = "all-MiniLM-L6-v2"
+
 PROFILE_PATH = Path(__file__).resolve().parent / "profile.md"
 
 
 def cosine_similarity(vec_a: np.ndarray, vec_b: np.ndarray) -> float:
+    if hasattr(vec_b, 'to_numpy'):
+        vec_b = vec_b.to_numpy()
     norm_a = np.linalg.norm(vec_a)
     norm_b = np.linalg.norm(vec_b)
     if norm_a == 0 or norm_b == 0:
@@ -29,7 +31,7 @@ def run_semantic_matching(stats=None) -> int:
         return 0
 
     print(f"      Loading embedding model ({MODEL_NAME})...")
-    model = SentenceTransformer(MODEL_NAME)
+    model = embedding_model()
 
     profile_text = PROFILE_PATH.read_text(encoding="utf-8")
     profile_vec = model.encode(profile_text, normalize_embeddings=True)

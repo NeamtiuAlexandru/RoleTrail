@@ -1,0 +1,32 @@
+contact:
+  name: Example Candidate
+  location: Example City
+  email: candidate@example.com
+summaries: {general: Software engineering student building web applications.}
+education:
+  - name: Example University
+    date: 2024 – 2028
+    details: Computer Science
+experience:
+  - name: Example Internship
+    date: "2025"
+    details: Web developer
+    bullets: {api: Built a REST API.}
+projects:
+  web:
+    name: Example Website
+    date: "2025"
+    tags: [HTML, CSS]
+    bullets: {layout: Built a responsive layout.}
+  tools:
+    name: Example CLI
+    date: "2025"
+    tags: [Python]
+    bullets: {cli: Built a command-line utility.}
+  data:
+    name: Example Dashboard
+    date: "2026"
+    tags: [SQL]
+    bullets: {query: Built SQL reports.}
+skills: {Languages: [Python, SQL], Web: [HTML, CSS]}
+languages: {English: C1}

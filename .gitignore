@@ -36,3 +36,32 @@ Thumbs.db
 
 # Private candidate profile
 /profile.md
+
+/master_profile.yaml
+/output/
+
+# Local credentials, application records and private exports
+*.pem
+*.key
+*.p12
+*.pfx
+*.dump
+*.backup
+*.sql.gz
+*.pdf
+*.har
+*.trace.zip
+*.sqlite*
+*.db
+.envrc
+.env-*
+/approved.json
+/credentials*.json
+/secrets*.json
+/storageState*.json
+/playwright-report/
+/test-results/
+/master_profile*.yaml
+!/master_profile.example.yaml
+/profile*.md
+!/profile.example.md

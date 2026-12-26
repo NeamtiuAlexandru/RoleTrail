@@ -2,6 +2,10 @@ from fastmcp import FastMCP
 from run_pipeline import run_pipeline
 from db import get_top_unreported_jobs, mark_jobs_reported
 
+from cv_engine.service import analyze_job_gap, generate_tailored_cv
+from pipeline_tools import update_application_status
+from prefill.service import prefill_application
+
 mcp = FastMCP("JobSearcherAI")
 
 
@@ -45,6 +49,12 @@ def mark_as_reported(job_ids: list[int]) -> dict:
     """
     updated_count = mark_jobs_reported(job_ids)
     return {"marked_reported_count": updated_count, "job_ids": job_ids}
+
+
+mcp.tool()(analyze_job_gap)
+mcp.tool()(generate_tailored_cv)
+mcp.tool()(prefill_application)
+mcp.tool()(update_application_status)
 
 
 if __name__ == "__main__":

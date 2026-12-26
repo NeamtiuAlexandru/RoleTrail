@@ -1,128 +1,88 @@
-﻿# Job Searcher AI
+![RoleTrail — Find the role. Tailor your CV. You submit.](docs/roletrail.svg)
 
-Find entry-level software roles across Romania and remote opportunities in Europe.
-Run a scan from Python or connect Antigravity through FastMCP to get a ranked
-digest and mark jobs as reported. Copy the fictional template to the ignored
-`profile.md` and customize it locally. Location weights are set in `ranking.py`.
+# RoleTrail
+
+**A job search and application assistant for developers.** Rank openings against your skills, build a one-page CV from verified project bullets, and review a prefilled application in Chromium. You decide when to submit.
+
+[Quick start](#quick-start-on-windows) · [Walkthrough](#one-job-from-search-to-review) · [MCP tools](#mcp-tools) · [Privacy](#privacy) · [Technical guide](docs/guide.md)
+
+| Discover | Tailor | Apply |
+| --- | --- | --- |
+| Search company feeds and job boards, with a focus on Romania and remote roles in Europe. | Compare job keywords with your profile. Choose Gemini or local ranking to select approved content. | Review Greenhouse and Lever forms in a visible browser. AI drafts have a gold outline. |
+| **MiniLM + pgvector** | **Pydantic + RenderCV** | **Playwright + human review** |
+
+## One job from search to review
+
+Suppose a backend role asks for Python, SQL and Azure. Your profile lists Python and SQL. RoleTrail surfaces Azure as a gap and prioritizes your relevant projects. It cannot add Azure to your skills without a change to your master profile.
+
+```mermaid
+flowchart LR
+    A[Discover] --> B[Shortlist] --> C[Generate CV]
+    C --> D[Review in browser]
+    D -->|You submit and confirm| E[Applied]
+    E --> F[Interview]
+    E --> G[Rejected]
+```
+
+After setup, use an ID from your ranked jobs. Here, `123` is illustrative.
+
+```powershell
+python run_pipeline.py
+python -c "from db import get_top_unreported_jobs as jobs; print([(j['id'], j['title'], j['company']) for j in jobs()])"
+python cli.py analyze-gap 123
+python cli.py generate-cv 123 --local --preview
+```
+
+Open the PDF in `output/cvs/previews/`. Previewing leaves the application state unchanged. To proceed with a supported direct portal URL, run
+
+```powershell
+python cli.py shortlist 123
+python cli.py generate-cv 123 --local
+python cli.py prefill 123
+```
+
+Check the attachment and answers. Fill any gaps yourself. The browser waits for you to close the tab. Only after you have submitted manually, record the outcome with `python cli.py status 123 APPLIED --confirmed`.
 
 ## Quick start on Windows
 
-Use Python 3.11+, Docker Desktop and PowerShell from the repository root.
-For a new local database, replace `CHANGE_ME` with a local password and
-use the same password in the connection string in `.env`.
+Use Python 3.12+, PowerShell and Docker Desktop. From the repository root, create a virtual environment and local configuration.
 
 ```powershell
-docker run -d --name job-searcher-db -e POSTGRES_PASSWORD=CHANGE_ME -e POSTGRES_DB=job_searcher -p 127.0.0.1:5432:5432 -v job-searcher-data:/var/lib/postgresql/data pgvector/pgvector:pg16
-docker exec job-searcher-db pg_isready -U postgres -d job_searcher
-```
-
-Once PostgreSQL accepts connections, initialize the schema and install the dependencies.
-
-```powershell
-Get-Content -Raw schema.sql | docker exec -i job-searcher-db psql -v ON_ERROR_STOP=1 -U postgres -d job_searcher
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m playwright install chromium
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
 if (!(Test-Path profile.md)) { Copy-Item profile.example.md profile.md }
+if (!(Test-Path master_profile.yaml)) { Copy-Item master_profile.example.yaml master_profile.yaml }
 ```
 
-Set `DATABASE_URL` to match the host port, user, password and database.
-If you already have the database, reuse it and its existing port (for example
-5433). Cross-platform deduplication requires no schema migration.
-Keep credentials in the ignored `.env` file.
+1. **Start PostgreSQL with pgvector** using the [database setup](docs/guide.md#quick-start-on-windows). Set `DATABASE_URL` in `.env`. Existing RoleTrail databases can run `python migrate.py`.
+2. **Replace the fictional profiles.** Describe your search in `profile.md`. Add your contact details, skills and at least three projects to `master_profile.yaml`. Each approved bullet can contain up to 170 characters.
+3. **Choose a model.** Leave `GEMINI_API_KEY` empty to skip Gemini. Use `--local` for local CV selection. With a configured key, omit `--local` for Gemini selection. Initial setup may download MiniLM weights and Typst packages.
 
-```powershell
-.\.venv\Scripts\python.exe run_pipeline.py
-```
+## MCP tools
 
-The first run downloads the sentence-transformers model. The CLI saves jobs
-and scores in PostgreSQL. Use the MCP tools below to retrieve a digest.
-
-## Where jobs come from
-
-| Source | Coverage |
-| --- | --- |
-| SmartRecruiters | Bosch Group, Endava, Continental, Accesa, Eurofins, Coface, Deloitte Romania, Ubisoft, Aumovio, Evolution |
-| Company feeds | Amazon Jobs Romania, Garmin Cluj via Workable, Linear via Ashby |
-| Job boards | Indeed and LinkedIn via JobSpy, PeViitor, Remotive |
-| Other recruiting platforms | Greenhouse and Lever boards configured in scraper.py, optional Workday board |
-
-Availability and formats vary by employer. A successful response may have
-zero qualifying jobs. SmartRecruiters descriptions are fetched after title
-filtering. For optional Workday support, set `WORKDAY_BOARD` to a public
-board such as `https://tenant.wd5.myworkdayjobs.com/Careers`. The connector
-requests the first 20 results for Romania. Leave it empty to disable it.
-
-## How duplicates are handled
-
-1. A unique URL and a SHA-256 hash of title, company and URL protect against
-   exact repeats. Within a scan, distinct URLs with longer descriptions are
-   considered first.
-2. Across platforms, compare normalized company, title and location within
-   45 days of first discovery. For example, “Jr. C++ Developer” at Bosch in
-   Cluj and “Junior C++ Developer” at Bosch Group in Cluj-Napoca match even
-   with different links. C# and C++ stay distinct.
-3. Keep the existing record on subsequent scans. When reading older data,
-   suppress copies of previously reported jobs and select the highest
-   scoring remaining copy before applying the digest limit. Existing rows
-   are preserved.
-
-This heuristic can miss rewritten titles and can merge distinct openings with
-identical details across platforms. Missing locations and unknown companies
-skip cross-platform matching. Distinct URLs from the same platform are kept.
-
-## Ranking and caching
-
-| Component | Weight |
-| --- | ---: |
-| Technology overlap with profile.md | 35% |
-| Experience and student fit | 25% |
-| Semantic similarity using all-MiniLM-L6-v2 | 20% |
-| Location preference | 10% |
-| Freshness since first discovery, halving every 14 days | 10% |
-
-Roles without software signals or matching skills receive a 0.45 multiplier.
-The score is a ranking heuristic. Short descriptions can reduce accuracy.
-Unreported jobs are rescored each scan using stored 384-dimensional pgvector
-embeddings. Only new descriptions need encoding.
-
-LinkedIn reuses filtered results for six hours for the same keywords.
-HTTP 429 pauses direct LinkedIn searches for 24 hours across restarts.
-The local state lives in `.linkedin-cache.json`. Set `LINKEDIN_DIRECT=0`
-to skip LinkedIn. Other sources continue independently.
-
-## Antigravity and MCP
-
-Replace both paths with absolute paths on your computer in the MCP configuration.
-Restart the server after changing code or environment variables.
-
-```json
-{
-  "mcpServers": {
-    "job-searcher": {
-      "command": "C:/path/to/job-searcher-ai/.venv/Scripts/python.exe",
-      "args": ["C:/path/to/job-searcher-ai/mcp_server.py"]
-    }
-  }
-}
-```
+Connect an MCP client using the [server configuration](docs/guide.md#antigravity-and-mcp), or run `python mcp_server.py` over stdio.
 
 | Tool | Purpose |
 | --- | --- |
-| scan_and_rank_new_jobs | Scan, rank and return unreported jobs |
-| fetch_unreported_jobs | Read the last saved scores without scraping |
-| mark_as_reported | Mark only the IDs actually shown to the user |
+| `scan_and_rank_new_jobs` | Refresh sources and rank unreported openings |
+| `fetch_unreported_jobs` | Read saved results without scraping |
+| `mark_as_reported` | Keep a digest from repeating job IDs |
+| `analyze_job_gap` | Compare semantic fit and missing skills |
+| `generate_tailored_cv` | Produce a validated one-page PDF and content summary |
+| `prefill_application` | Open the review session and wait for tab closure |
+| `update_application_status` | Record a decision, notes and explicitly approved answers |
 
-The first two tools default to 15 jobs and a minimum score of 0.35.
-For a shorter daily digest, try `limit=10` and `min_score=0.60`.
-Configure scheduling in your agent. A local scan requires the computer,
-MCP server and PostgreSQL to be available.
+## Privacy
 
-## Offline tests
+- Keep credentials, private profiles, generated CVs, browser sessions and database exports off GitHub. Application snapshots and Q&A are stored in plaintext in PostgreSQL.
+- Gemini receives job text and profile content without the contact section. Free text can still contain personal information. With a key configured, browser prefilling can request Gemini drafts even if you generated the CV locally.
+- **Uploads and field edits may reach an employer before submission.** Use prefill only on trusted listings. Custom controls may need manual input. Closing the tab does not mark the application as submitted.
 
-```powershell
-.\.venv\Scripts\python.exe -m unittest discover
-```
+## Verification
 
-Tests cover deduplication, scoring, LinkedIn caching and cooldown, and a
-simulated Workday response. They do not require a live job board.
+Run `python -m pytest -q`. Set `TEST_DATABASE_URL` to a pgvector database for rollback-only integration tests. Browser tests intercept requests and use local forms. Live employer layouts can change.
+
+[Explore sources, ranking weights, database setup and Q&A approval →](docs/guide.md)
